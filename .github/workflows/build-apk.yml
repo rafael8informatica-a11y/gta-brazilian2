@@ -1,112 +1,60 @@
-name: Build APK
+name: Build APK GTA Brazilian VI
+
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Montar projeto Android com os arquivos do repositorio
-        run: |
-          set -e
-          W=android/app/src/main/assets/www
-          rm -rf android
-          mkdir -p $W android/app/src/main/java/br/gta/brazilian
-          for n in index.html libs.js draco_decoder.js ferrari.glb Soldier.glb Xbot.glb CesiumMan.glb; do
-            if [ -f "./$n" ]; then p="./$n"; else p=$(find . -type f -name "$n" -not -path './android/*' -not -path './.git/*' | head -1); fi
-            [ -n "$p" ] || { echo "::error::Falta o arquivo $n no repositorio"; exit 1; }
-            cp "$p" "$W/$n"
-          done
-          cat > android/settings.gradle <<'EOT'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = "GTABrazilian"
-          include ":app"
-          EOT
-          echo "plugins { id 'com.android.application' version '8.2.2' apply false }" > android/build.gradle
-          printf 'org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\n' > android/gradle.properties
-          cat > android/app/build.gradle <<'EOT'
-          plugins { id 'com.android.application' }
-          android {
-              namespace 'br.gta.brazilian'
-              compileSdk 34
-              defaultConfig { applicationId 'br.gta.brazilian'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
-              buildTypes { release { minifyEnabled false } }
-              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
-          }
-          EOT
-          cat > android/app/src/main/AndroidManifest.xml <<'EOT'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <application android:label="GTA Brazilian" android:hardwareAccelerated="true"
-                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
-                  <activity android:name=".MainActivity" android:exported="true"
-                      android:screenOrientation="sensorLandscape"
-                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOT
-          cat > android/app/src/main/java/br/gta/brazilian/MainActivity.java <<'EOT'
-          package br.gta.brazilian;
+      - name: Baixar o repositório
+        uses: actions/checkout@v4
 
-          import android.app.Activity;
-          import android.os.Bundle;
-          import android.view.View;
-          import android.view.WindowManager;
-          import android.webkit.WebSettings;
-          import android.webkit.WebView;
+      - name: Instalar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
-          public class MainActivity extends Activity {
-              private WebView web;
-
-              @Override
-              protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  web = new WebView(this);
-                  WebSettings s = web.getSettings();
-                  s.setJavaScriptEnabled(true);
-                  s.setDomStorageEnabled(true);
-                  s.setAllowFileAccess(true);
-                  s.setAllowFileAccessFromFileURLs(true);
-                  s.setAllowUniversalAccessFromFileURLs(true);
-                  s.setMediaPlaybackRequiresUserGesture(false);
-                  web.setBackgroundColor(0xFF12081F);
-                  web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-                  setContentView(web);
-                  web.loadUrl("file:///android_asset/www/index.html");
-              }
-
-              @Override
-              public void onWindowFocusChanged(boolean f) {
-                  super.onWindowFocusChanged(f);
-                  if (f) web.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                      | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-              }
-
-              @Override protected void onPause() { super.onPause(); web.onPause(); }
-              @Override protected void onResume() { super.onResume(); web.onResume(); }
-          }
-          EOT
-      - uses: actions/setup-java@v5
+      - name: Instalar Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.5'
-      - run: yes | sdkmanager --licenses > /dev/null || true
-      - run: gradle assembleDebug --no-daemon --stacktrace
+          java-version: 17
+
+      - name: Montar a pasta www com os arquivos do jogo
+        run: |
+          mkdir -p www
+          cp index.html libs.js draco_decoder.js www/
+          cp *.glb www/
+
+      - name: Criar projeto Capacitor
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.gtabrazilian.vi",
+            "appName": "GTA Brazilian VI",
+            "webDir": "www"
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
+
+      - name: Deixar o jogo em tela deitada
+        run: |
+          sed -i 's/<activity /<activity android:screenOrientation="sensorLandscape" /' android/app/src/main/AndroidManifest.xml
+
+      - name: Gerar o APK
         working-directory: android
-      - uses: actions/upload-artifact@v4
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Enviar o APK
+        uses: actions/upload-artifact@v4
         with:
-          name: GTA-Brazilian-APK
+          name: GTA-Brazilian-VI-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
